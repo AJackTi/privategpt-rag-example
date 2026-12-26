@@ -85,12 +85,14 @@ def test_health_ingest_list_search_expand_messages_and_delete():
             assert body["system"]["citations"]["enabled"] is True
             if body.get("stream"):
                 sse = (
+                    'event: message_start\n'
+                    'data: {"type":"message_start","message":{"id":"msg-stream-1","role":"assistant"}}\n\n'
                     'event: content_block_delta\n'
-                    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"HIPAA-SEC-04 locks idle sessions "}}\n\n'
+                    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"HIPAA-SEC-04 locks idle sessions ","citations":[{"artifact":"hipaa_access_policy","quote":"15-minute idle lock"}]}}\n\n'
                     'event: content_block_delta\n'
                     'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"after 15 minutes."}}\n\n'
                     'event: message_stop\n'
-                    'data: {"type":"message_stop","citations":[{"artifact":"hipaa_access_policy","quote":"15-minute idle lock"}]}\n\n'
+                    'data: {"type":"message_stop"}\n\n'
                 )
                 return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
             return httpx.Response(
@@ -129,28 +131,69 @@ def test_health_ingest_list_search_expand_messages_and_delete():
         toks: list[str] = []
         smsg = client.stream_message("What is HIPAA-SEC-04?", context_chunks=chunks, on_token=toks.append)
         assert "".join(toks) == "HIPAA-SEC-04 locks idle sessions after 15 minutes."
+        assert smsg.message_id == "msg-stream-1"
         assert len(smsg.citations) == 1
+        assert smsg.citations[0]["artifact"] == "hipaa_access_policy"
 
         assert client.delete_artifact("clinical_vault", "hipaa_access_policy") is True
 
     assert all(h == "Basic c2VjcmV0OmtleQ==" for h in seen_auth)
 
 
-def test_errors_redact_credentials_and_validate_inputs():
-    secret = "Basic c2VjcmV0LXRva2VuLTEyMw=="
+def test_errors_redact_credentials_and_validate_inputs(tmp_path):
+    raw_token = "c2VjcmV0LXRva2VuLTEyMw=="
+    secret = f"Basic {raw_token}"
+    seen_search_bodies: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/artifacts/list":
-            return httpx.Response(401, json={"detail": f"Unauthorized {secret}"})
+            return httpx.Response(401, json={"detail": f"Unauthorized raw={raw_token}"})
+        if request.url.path == "/v1/primitives/search":
+            body = json.loads(request.content.decode())
+            seen_search_bodies.append(body)
+            return httpx.Response(200, json={"object": "list", "model": "private-gpt", "data": []})
+        if request.url.path == "/v1/messages":
+            body = json.loads(request.content.decode())
+            if body.get("stream"):
+                return httpx.Response(200, text="<html>Login</html>", headers={"content-type": "text/html"})
+            raise httpx.ConnectError(f"Connection failed with Bearer {raw_token}")
+        if request.url.path == "/v1/artifacts/ingest":
+            body = json.loads(request.content.decode())
+            assert body["input"]["type"] == "file"
+            return httpx.Response(
+                200,
+                json={"object": "list", "data": [{"artifact": body["artifact"], "doc_metadata": body["metadata"]}]},
+            )
         return httpx.Response(200, text="<html>Oops</html>")
 
     with _make_client(handler, auth_header=secret) as client:
         with pytest.raises(PrivateGPTAPIError) as exc_info:
             client.list_artifacts("clinical_vault")
-        assert "c2VjcmV0LXRva2VuLTEyMw==" not in str(exc_info.value)
+        assert raw_token not in str(exc_info.value)
+
+        with pytest.raises(PrivateGPTAPIError) as conn_exc:
+            client.send_message("hello")
+        assert raw_token not in str(conn_exc.value)
+        assert conn_exc.value.__cause__ is None
+
+        with pytest.raises(PrivateGPTAPIError, match="event-stream|SSE"):
+            client.stream_message("hello")
 
         with pytest.raises(PrivateGPTAPIError, match="JSON"):
             client.health()
+
+        # Default search always sends required context_filter
+        client.search("HIPAA")
+        assert "context_filter" in seen_search_bodies[-1]
+        assert seen_search_bodies[-1]["context_filter"]["collection"] == "clinical_vault"
+
+        # PDF base64 ingestion & blank collection guard
+        pdf = tmp_path / "scan.pdf"
+        pdf.write_bytes(b"%PDF-1.4 sample")
+        res = client.ingest_file("clinical_vault", pdf, base_dir=tmp_path)
+        assert res[0].artifact == "scan"
+        with pytest.raises(ValueError, match="collection"):
+            client.ingest_file("   ", pdf, base_dir=tmp_path)
 
         with pytest.raises(ValueError, match="search_type"):
             client.search("test", search_type="invalid")

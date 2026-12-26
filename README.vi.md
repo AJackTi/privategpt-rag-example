@@ -20,7 +20,7 @@ data/vault/*.md (Aegis Health Clinic — Kho tài liệu HIPAA nội bộ)
 1. **Cấu hình Air-Gapped Zero-Egress (`settings-local.yaml`):** Bật `network.offline_mode: true`, Qdrant local (`local_data/qdrant`) và Ollama local (`http://127.0.0.1:11434/v1`) — đảm bảo dữ liệu nhạy cảm không bao giờ rời khỏi máy.
 2. **Cô lập Collection đa tenant (`/v1/artifacts/*`):** Tách biệt `clinical_vault` và `pharmacy_vault` trên cùng Vector DB để truy vấn lâm sàng không bao giờ rò rỉ tài liệu dược phẩm hạn chế.
 3. **Mở rộng cửa sổ ngữ cảnh (`expand=true`):** `/v1/primitives/search` trả kèm đoạn liền trước (`previous_texts`) và liền sau (`next_texts`) giúp khắc phục tình trạng cắt đứt ý giữa hai chunk.
-4. **RAG 2 bước có kiểm soát (`/v1/primitives/search` → `/v1/messages`):** Kiểm tra trực tiếp các chunk truy xuất được trước khi đưa vào LLM với `system.citations.enabled: true`.
+4. **RAG 2 bước có kiểm soát (`/v1/primitives/search` → `/v1/messages`):** Kiểm tra trực tiếp các chunk truy xuất được trước khi đưa vào LLM với `system.citations.enabled: true`. *(Lưu ý: bản upstream `v1.0.1` hiện thực thi `semantic_search`, còn `keywords_search`/`hybrid_search` là schema dự phòng được mô phỏng ở chế độ offline; ngữ cảnh văn bản thuần cho phép LLM trích dẫn tên artifact trong câu trả lời, còn đối tượng `ZylonCitation` phía server kích hoạt khi dùng `SourceBlock` / `tool_context`.)*
 5. **Đúng chuẩn PrivateGPT v1.0.1 mới nhất:** Sử dụng đúng bộ endpoint `/health`, `/v1/artifacts/*`, `/v1/primitives/search` và `/v1/messages` (thay thế các đường dẫn cũ thời v0.6).
 
 ---
@@ -47,7 +47,7 @@ make demo-offline
    git clone --branch v1.0.1 --depth 1 https://github.com/zylon-ai/private-gpt.git
    cp /path/to/privategpt-rag-example/settings-local.yaml private-gpt/settings-local.yaml
    cd private-gpt
-   PGPT_PROFILES=local uv run private-gpt serve
+   PGPT_PROFILES=local uv run --python 3.11 --extra core private-gpt serve --host 127.0.0.1
    ```
 3. Thực hành 5 lệnh CLI từ repo này tới `http://127.0.0.1:8080`:
    ```bash

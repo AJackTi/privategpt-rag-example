@@ -72,7 +72,13 @@ def collect_safe_files(vault_dir: Path, max_bytes: int) -> list[Path]:
         if entry.suffix.lower() not in ALLOWED_EXTENSIONS:
             continue
 
-        resolved = _safe_resolve(entry, strict=True)
+        try:
+            resolved = _safe_resolve(entry, strict=True)
+        except FileNotFoundError:
+            candidate = _safe_resolve(entry, strict=False)
+            if not candidate.is_relative_to(base_resolved):
+                raise UnsafePathError(f"Path {entry} resolves outside allowed directory {vault_dir}.") from None
+            continue
         if not resolved.is_relative_to(base_resolved):
             raise UnsafePathError(f"Path {entry} resolves outside allowed directory {vault_dir}.")
         if not resolved.is_file() or resolved in seen:

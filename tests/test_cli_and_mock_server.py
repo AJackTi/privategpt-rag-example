@@ -6,6 +6,8 @@ from privategpt_rag.mock_server import MockPrivateGPTServer
 
 
 def test_mock_server_binds_loopback_and_closes_on_error():
+    with pytest.raises(ValueError, match="127.0.0.1"):
+        MockPrivateGPTServer(host="0.0.0.0")
     port = 0
     with pytest.raises(RuntimeError, match="boom"):
         with MockPrivateGPTServer() as srv:

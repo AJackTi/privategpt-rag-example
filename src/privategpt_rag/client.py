@@ -90,6 +90,9 @@ class PrivateGPTClient:
         sanitized = _AUTH_RE.sub(r"\1 [REDACTED]", text)
         if self.settings.auth_header:
             sanitized = sanitized.replace(self.settings.auth_header, "[REDACTED]")
+            parts = self.settings.auth_header.split(None, 1)
+            if len(parts) == 2 and parts[1]:
+                sanitized = sanitized.replace(parts[1], "[REDACTED]")
         return sanitized
 
     def _raise_for_response(self, response: httpx.Response, endpoint: str) -> None:
@@ -176,21 +179,26 @@ class PrivateGPTClient:
         artifact: str | None = None,
     ) -> list[IngestedArtifact]:
         """POST /v1/artifacts/ingest safely encoding local file contents."""
+        cleaned_col = collection.strip()
+        if not cleaned_col:
+            raise ValueError("collection must not be empty.")
         allowed = base_dir if base_dir is not None else self.settings.vault_dir
         safe_path = resolve_safe_file(file_path, allowed, max_bytes=self.settings.max_upload_bytes)
-        art_id = (artifact or safe_path.stem).strip()
+        art_id = (artifact if artifact is not None else safe_path.stem).strip()
+        if not art_id:
+            raise ValueError("artifact must not be empty.")
         if safe_path.suffix.lower() == ".pdf":
             encoded = base64.b64encode(safe_path.read_bytes()).decode("ascii")
             body = {
                 "artifact": art_id,
-                "collection": collection.strip(),
+                "collection": cleaned_col,
                 "input": {"type": "file", "value": encoded},
                 "metadata": {"file_name": safe_path.name},
             }
             data = self._request_json("POST", "/v1/artifacts/ingest", json=body)
             return self._parse_artifacts(data)
         text = safe_path.read_text(encoding="utf-8")
-        return self.ingest_text(collection, art_id, text, file_name=safe_path.name)
+        return self.ingest_text(cleaned_col, art_id, text, file_name=safe_path.name)
 
     @staticmethod
     def _parse_artifacts(payload: Any) -> list[IngestedArtifact]:
@@ -245,25 +253,30 @@ class PrivateGPTClient:
             raise ValueError("limit must be > 0.")
 
         ctx_filter: dict[str, Any] = {}
-        if collection and collection.strip():
-            ctx_filter["collection"] = collection.strip()
+        if collection is not None:
+            cleaned_col = collection.strip()
+            if not cleaned_col:
+                raise ValueError("collection must not be empty when provided.")
+            ctx_filter["collection"] = cleaned_col
+        elif not artifacts:
+            ctx_filter["collection"] = self.settings.default_collection
         if artifacts:
             ctx_filter["artifacts"] = [a.strip() for a in artifacts if a.strip()]
 
         body: dict[str, Any] = {
             "type": search_type,
             "limit": limit,
-            "expand": bool(expand),
+            "context_filter": ctx_filter,
         }
         if search_type == "keywords_search":
             body["keywords"] = [w for w in query.strip().split() if w]
         elif search_type == "hybrid_search":
             body["text"] = query.strip()
             body["keywords"] = [w for w in query.strip().split() if w]
+            body["expand"] = bool(expand)
         else:
             body["text"] = query.strip()
-        if ctx_filter:
-            body["context_filter"] = ctx_filter
+            body["expand"] = bool(expand)
 
         data = self._request_json("POST", "/v1/primitives/search", json=body)
         items = data.get("data", []) if isinstance(data, dict) else []
@@ -371,34 +384,56 @@ class PrivateGPTClient:
 
         tokens: list[str] = []
         cites: list[dict[str, Any]] = []
+        message_id: str | None = None
+        current_event: str | None = None
         data_lines: list[str] = []
 
         def _dispatch(status_code: int) -> None:
+            nonlocal message_id, current_event
             if not data_lines:
+                current_event = None
                 return
             raw = "\n".join(data_lines)
             data_lines.clear()
+            ev_header = current_event
+            current_event = None
             if not raw or raw == "[DONE]":
                 return
             try:
                 evt = json.loads(raw)
             except json.JSONDecodeError:
                 raise PrivateGPTAPIError(
-                    status_code, endpoint, self._redact(f"Malformed SSE JSON frame: {raw[:120]}")
+                    status_code, endpoint, f"Malformed SSE JSON frame: {self._redact(raw)[:120]}"
                 ) from None
             if not isinstance(evt, dict):
                 return
-            if evt.get("type") == "error":
-                raise PrivateGPTAPIError(status_code, endpoint, self._redact(str(evt.get("error") or "SSE error")))
+            ev_type = str(evt.get("type") or ev_header or "")
+            if ev_type == "error":
+                raise PrivateGPTAPIError(
+                    status_code, endpoint, self._redact(str(evt.get("error") or evt.get("message") or "SSE error"))
+                )
+            if ev_type == "message_start":
+                msg_obj = evt.get("message")
+                if isinstance(msg_obj, dict) and msg_obj.get("id") is not None:
+                    message_id = str(msg_obj["id"])
             delta = evt.get("delta")
-            if isinstance(delta, dict) and delta.get("type") == "text_delta":
-                piece = delta.get("text")
-                if piece is not None:
-                    s = str(piece)
-                    if s:
-                        tokens.append(s)
-                        if on_token is not None:
-                            on_token(s)
+            if isinstance(delta, dict):
+                dtype = delta.get("type")
+                if dtype == "text_delta":
+                    piece = delta.get("text")
+                    if piece is not None:
+                        s = str(piece)
+                        if s:
+                            tokens.append(s)
+                            if on_token is not None:
+                                on_token(s)
+                    for c in delta.get("citations") or []:
+                        if isinstance(c, dict):
+                            cites.append(c)
+                elif dtype == "citations_delta":
+                    cit = delta.get("citation")
+                    if isinstance(cit, dict):
+                        cites.append(cit)
             for c in evt.get("citations") or []:
                 if isinstance(c, dict):
                     cites.append(c)
@@ -408,11 +443,25 @@ class PrivateGPTClient:
                 if not resp.is_success:
                     resp.read()
                     self._raise_for_response(resp, endpoint)
+                ctype = resp.headers.get("content-type", "").lower()
+                if "text/event-stream" not in ctype:
+                    resp.read()
+                    raise PrivateGPTAPIError(
+                        resp.status_code,
+                        endpoint,
+                        f"Expected text/event-stream SSE response, got {ctype or 'unknown'}.",
+                    )
                 for raw_line in resp.iter_lines():
                     if raw_line == "":
                         _dispatch(resp.status_code)
                         continue
-                    if raw_line.startswith(":") or raw_line.startswith("event:"):
+                    if raw_line.startswith(":"):
+                        continue
+                    if raw_line.startswith("event:"):
+                        val = raw_line[6:]
+                        if val.startswith(" "):
+                            val = val[1:]
+                        current_event = val.strip()
                         continue
                     if raw_line.startswith("data:"):
                         val = raw_line[5:]
@@ -423,4 +472,4 @@ class PrivateGPTClient:
         except httpx.HTTPError as exc:
             raise PrivateGPTAPIError(0, endpoint, self._redact(str(exc))) from None
 
-        return MessageResult(text="".join(tokens), citations=cites)
+        return MessageResult(text="".join(tokens), citations=cites, message_id=message_id)

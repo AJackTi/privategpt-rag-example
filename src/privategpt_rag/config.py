@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -20,9 +20,14 @@ class ConfigError(ValueError):
 def _validate_base_url(raw: str) -> str:
     cleaned = raw.strip().rstrip("/")
     parsed = urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         raise ConfigError(
-            f"Invalid PGPT_BASE_URL={raw!r}. Must be an http:// or https:// URL with host."
+            f"Invalid PGPT_BASE_URL={raw!r}. Must be an http:// or https:// URL with host and no embedded credentials."
         )
     return cleaned
 
@@ -32,7 +37,7 @@ class Settings:
     """Validated runtime settings for PrivateGPT v1.0.1 REST/SSE client."""
 
     base_url: str = DEFAULT_BASE_URL
-    auth_header: str | None = None
+    auth_header: str | None = field(default=None, repr=False)
     default_collection: str = "clinical_vault"
     vault_dir: Path = Path("data/vault")
     timeout_seconds: float = 60.0

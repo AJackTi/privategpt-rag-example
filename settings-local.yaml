@@ -1,5 +1,5 @@
 # PrivateGPT v1.0.1 — Air-Gapped Local Ollama + Qdrant Profile
-# Pass via: PGPT_PROFILES=local private-gpt serve
+# Pass via: PGPT_PROFILES=local uv run --python 3.11 --extra core private-gpt serve --host 127.0.0.1
 # Reference: https://github.com/zylon-ai/private-gpt/blob/v1.0.1/settings.yaml
 
 server:
@@ -35,11 +35,28 @@ embedding:
   default_model: nomic-embed-text
   auto_discover_models: false
 
+# Explicit model registry required when auto_discover_models is false in PrivateGPT v1.0.1
+models:
+  - name: qwen2.5:3b
+    type: llm
+    mode: openai
+    context_window: 32768
+  - name: nomic-embed-text
+    type: embedding
+    mode: openai
+    context_window: 2048
+    embed_dim: 768
+
 vectorstore:
   database: qdrant
   embed_dim: 768
   multitenancy: logical
   default_collection: clinical_vault
+
+# Pin local Qdrant storage path and disable remote URL to prevent ambient PGPT_QDRANT_URL egress
+qdrant:
+  url: null
+  path: local_data/qdrant
 
 openai:
   # Point PrivateGPT v1.0.1 to local Ollama's OpenAI-compatible loopback endpoint

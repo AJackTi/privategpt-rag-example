@@ -9,9 +9,21 @@ def test_settings_local_yaml_is_offline_local_qdrant_and_secret_free():
     assert data["server"]["network"]["offline_mode"] is True
     assert data["vectorstore"]["database"] == "qdrant"
     assert data["vectorstore"]["multitenancy"] == "logical"
+    assert data["qdrant"]["url"] is None
+    assert data["qdrant"]["path"] == "local_data/qdrant"
     assert data["chat"]["allow_generate_citations"] is True
+    # When auto_discover_models is false, models must register both default LLM and embedding models
+    if not data["llm"].get("auto_discover_models") or not data["embedding"].get("auto_discover_models"):
+        names = {m["name"] for m in (data.get("models") or [])}
+        assert data["llm"]["default_model"] in names
+        assert data["embedding"]["default_model"] in names
     assert "sk-" not in raw
     assert "0.0.0.0" not in raw
+
+    readme_en = Path("README.md").read_text(encoding="utf-8")
+    readme_vi = Path("README.vi.md").read_text(encoding="utf-8")
+    assert "--host 127.0.0.1" in readme_en and "--extra core" in readme_en
+    assert "--host 127.0.0.1" in readme_vi and "--extra core" in readme_vi
 
 
 def test_aegis_health_vault_docs_exist():

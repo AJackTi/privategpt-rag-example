@@ -20,7 +20,7 @@ data/vault/*.md (Aegis Health Clinic — HIPAA Air-Gapped Vault)
 1. **Zero-Egress Air-Gapped Posture (`settings-local.yaml`):** Sets `network.offline_mode: true`, local Qdrant (`local_data/qdrant`), and local Ollama (`http://127.0.0.1:11434/v1`) so zero sensitive PHI/PII ever leaves localhost.
 2. **Logical Multi-Tenant Collections (`/v1/artifacts/*`):** Isolate regulated departments (`clinical_vault` vs `pharmacy_vault`) inside one vector store so clinical searches never leak restricted pharmacy formulary records.
 3. **Context Window Expansion (`expand=true`):** `/v1/primitives/search` returns `previous_texts` and `next_texts` adjacent to every matched chunk — fixing broken cross-paragraph facts without bloating chunk sizes.
-4. **Composable Two-Step RAG (`/v1/primitives/search` → `/v1/messages`):** Retrieve and audit context chunks before generation, then invoke `/v1/messages` with `system.citations.enabled: true`.
+4. **Composable Two-Step RAG (`/v1/primitives/search` → `/v1/messages`):** Retrieve and audit context chunks before generation, then invoke `/v1/messages` with `system.citations.enabled: true`. *(Note: upstream `v1.0.1` executes `semantic_search` today while `keywords_search`/`hybrid_search` are schema-reserved and simulated in offline mock mode; plain-text context grounding cites artifacts in prose, whereas server-side `ZylonCitation` objects are emitted when using PrivateGPT's `SourceBlock` / `tool_context` pipeline.)*
 5. **PrivateGPT v1.0.1 Modernization:** Uses the current `v1.0.1` `/health`, `/v1/artifacts/*`, `/v1/primitives/search`, and `/v1/messages` contracts rather than legacy v0.6 routes.
 
 ---
@@ -50,7 +50,7 @@ make demo-offline
    git clone --branch v1.0.1 --depth 1 https://github.com/zylon-ai/private-gpt.git
    cp /path/to/privategpt-rag-example/settings-local.yaml private-gpt/settings-local.yaml
    cd private-gpt
-   PGPT_PROFILES=local uv run private-gpt serve
+   PGPT_PROFILES=local uv run --python 3.11 --extra core private-gpt serve --host 127.0.0.1
    ```
 3. Run the 5 CLI labs from this repo against `http://127.0.0.1:8080`:
    ```bash

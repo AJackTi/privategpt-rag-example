@@ -156,6 +156,9 @@ class MockPrivateGPTServer:
                 return
 
             def _read_body(self) -> bytes | None:
+                if "transfer-encoding" in {k.lower() for k in self.headers.keys()} and not self.headers.get("Content-Length"):
+                    self._send_json(411, {"detail": "Content-Length header required"})
+                    return None
                 raw_len = self.headers.get("Content-Length") or "0"
                 try:
                     length = int(raw_len)
@@ -234,13 +237,29 @@ class MockPrivateGPTServer:
                     return
 
                 if path == "/v1/primitives/search":
-                    q_text = str(data.get("text") or " ".join(data.get("keywords") or [])).strip()
-                    ctx = data.get("context_filter") if isinstance(data.get("context_filter"), dict) else {}
+                    ctx = data.get("context_filter")
+                    if not isinstance(ctx, dict):
+                        self._send_json(422, {"detail": "context_filter is required"})
+                        return
+                    col = ctx.get("collection")
+                    if col is not None and (not isinstance(col, str) or not col.strip()):
+                        self._send_json(422, {"detail": "context_filter.collection must be a non-empty string"})
+                        return
+                    raw_limit = data.get("limit", 5)
+                    if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit <= 0:
+                        self._send_json(422, {"detail": "limit must be a positive integer"})
+                        return
+                    parts: list[str] = []
+                    if data.get("text"):
+                        parts.append(str(data["text"]))
+                    if data.get("keywords"):
+                        parts.append(" ".join(str(k) for k in data["keywords"]))
+                    q_text = " ".join(parts).strip()
                     hits = state.search(
                         q_text,
-                        collection=ctx.get("collection"),
+                        collection=col.strip() if isinstance(col, str) else None,
                         artifacts=ctx.get("artifacts"),
-                        limit=int(data.get("limit") or 5),
+                        limit=raw_limit,
                         expand=bool(data.get("expand", False)),
                     )
                     self._send_json(200, {"object": "list", "model": "private-gpt", "data": hits})
@@ -249,6 +268,10 @@ class MockPrivateGPTServer:
                 if path == "/v1/messages":
                     msgs = data.get("messages") or []
                     last_content = str(msgs[-1].get("content") or "") if msgs and isinstance(msgs[-1], dict) else ""
+                    sys_cfg = data.get("system")
+                    cites_enabled = True
+                    if isinstance(sys_cfg, dict) and isinstance(sys_cfg.get("citations"), dict):
+                        cites_enabled = bool(sys_cfg["citations"].get("enabled", False))
                     lines = [ln for ln in last_content.splitlines() if ln.startswith("[1]")]
                     citations: list[dict[str, Any]] = []
                     if lines:
@@ -257,26 +280,32 @@ class MockPrivateGPTServer:
                         art_name = m.group(1) if m else "local_vault"
                         excerpt = m.group(2) if m else first_ctx
                         reply = f"Local air-gapped answer (cited [{art_name}]): {excerpt[:480]}"
-                        citations.append({"artifact": art_name, "quote": excerpt[:120]})
+                        if cites_enabled:
+                            citations.append({"artifact": art_name, "quote": excerpt[:120]})
                     else:
                         reply = "No matching context was provided in the selected collection; refusing to guess."
 
+                    msg_id = f"msg-{uuid.uuid4().hex[:8]}"
                     if data.get("stream"):
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                         self.send_header("Cache-Control", "no-cache")
                         self.end_headers()
+                        start_evt = {"type": "message_start", "message": {"id": msg_id, "role": "assistant"}}
+                        self.wfile.write(
+                            f"event: message_start\ndata: {json.dumps(start_evt, ensure_ascii=False)}\n\n".encode("utf-8")
+                        )
                         words = reply.split(" ")
                         for idx, word in enumerate(words):
                             piece = word if idx == len(words) - 1 else word + " "
-                            evt = {
-                                "type": "content_block_delta",
-                                "delta": {"type": "text_delta", "text": piece},
-                            }
+                            delta_obj: dict[str, Any] = {"type": "text_delta", "text": piece}
+                            if idx == len(words) - 1 and citations:
+                                delta_obj["citations"] = citations
+                            evt = {"type": "content_block_delta", "delta": delta_obj}
                             self.wfile.write(
                                 f"event: content_block_delta\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
                             )
-                        stop_evt = {"type": "message_stop", "citations": citations}
+                        stop_evt = {"type": "message_stop"}
                         self.wfile.write(
                             f"event: message_stop\ndata: {json.dumps(stop_evt, ensure_ascii=False)}\n\n".encode("utf-8")
                         )
@@ -286,7 +315,7 @@ class MockPrivateGPTServer:
                     self._send_json(
                         200,
                         {
-                            "id": f"msg-{uuid.uuid4().hex[:8]}",
+                            "id": msg_id,
                             "role": "assistant",
                             "content": [{"type": "text", "text": reply, "citations": citations}],
                         },
