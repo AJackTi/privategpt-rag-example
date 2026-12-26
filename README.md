@@ -81,3 +81,7 @@ make test
 * **Official PrivateGPT Repository (`v1.0.1`):** [zylon-ai/private-gpt](https://github.com/zylon-ai/private-gpt)
 * **Official PrivateGPT Documentation:** [docs.privategpt.dev](https://docs.privategpt.dev/)
 * **Previous (#5/8):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example) · **Next (#7/8):** [dify-rag-example](https://github.com/AJackTi/dify-rag-example)
+
+## License
+
+[MIT](LICENSE)
