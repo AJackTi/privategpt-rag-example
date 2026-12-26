@@ -29,8 +29,10 @@ def test_cli_demo_offline_proves_collection_isolation_and_window_expansion(monke
     assert "clinical_vault" in out
     assert "pharmacy_vault" in out
     assert "HIPAA-SEC-04" in out
-    assert "expanded" in out.lower() or "previous" in out.lower() or "next" in out.lower()
+    assert "previous_texts=1, next_texts=1" in out
     assert "0 hit(s)" in out  # proves pharmacy_vault doc does NOT leak into clinical_vault!
+    assert "remaining in pharmacy_vault=0" in out
+    assert "all to the mock at 127.0.0.1:" in out
 
     with MockPrivateGPTServer() as srv:
         monkeypatch.setenv("PGPT_BASE_URL", srv.base_url)
@@ -49,7 +51,7 @@ def test_cli_demo_offline_proves_collection_isolation_and_window_expansion(monke
         assert main(["ask", "What is HIPAA-SEC-04?", "--collection", "clinical_vault", "--stream"]) == 0
         assert "15-minute" in capsys.readouterr().out
 
-        assert main(["delete", "--collection", "clinical_vault", "--artifact", "hipaa_access_policy"]) == 0
+        assert main(["delete", "--collection", "clinical_vault", "--artifact", "hipaa_access_policy.md"]) == 0
         capsys.readouterr()
 
         assert main(["search", "   "]) != 0

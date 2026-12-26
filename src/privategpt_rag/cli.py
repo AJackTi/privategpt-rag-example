@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from privategpt_rag.client import PrivateGPTAPIError, PrivateGPTClient
 from privategpt_rag.config import ConfigError, Settings, load_settings
@@ -56,9 +59,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextmanager
+def _record_connections() -> Iterator[list[Any]]:
+    """Record the address of every socket this process connects while the context is open."""
+    addresses: list[Any] = []
+    active = True
+
+    def hook(event: str, args: tuple[Any, ...]) -> None:
+        if active and event == "socket.connect":
+            addresses.append(args[1])
+
+    sys.addaudithook(hook)  # audit hooks cannot be removed, so `active` switches this one off
+    try:
+        yield addresses
+    finally:
+        active = False
+
+
 def _run_demo_offline(vault_dir: Path, max_bytes: int) -> int:
     files = collect_safe_files(vault_dir, max_bytes=max_bytes)
-    with MockPrivateGPTServer() as srv:
+    with MockPrivateGPTServer() as srv, _record_connections() as connections:
         settings = Settings(base_url=srv.base_url, vault_dir=vault_dir, max_upload_bytes=max_bytes)
         with PrivateGPTClient(settings) as client:
             print(f"[1/7] Health ({srv.base_url}) -> status={client.health()}")
@@ -97,10 +117,14 @@ def _run_demo_offline(vault_dir: Path, max_bytes: int) -> int:
             print()
             print(f"      Citations: {ans.citations}")
 
-            client.delete_artifact("pharmacy_vault", "pharmacy_formulary")
+            client.delete_artifact("pharmacy_vault", "pharmacy_formulary.md")
             remaining = client.list_artifacts("pharmacy_vault")
-            print(f"[6/7] Artifact Deletion -> deleted pharmacy_formulary; remaining in pharmacy_vault={len(remaining)}")
-            print("[7/7] Zero-Egress Check -> 100% loopback 127.0.0.1, zero external cloud API calls.")
+            print(f"[6/7] Artifact Deletion -> deleted pharmacy_formulary.md; remaining in pharmacy_vault={len(remaining)}")
+            external = [addr for addr in connections if addr != (srv.host, srv.port)]
+            if external or not connections:
+                print(f"[7/7] Zero-Egress Check -> FAILED: unexpected connections {external}", file=sys.stderr)
+                return 1
+            print(f"[7/7] Zero-Egress Check -> {len(connections)} connection(s) opened, all to the mock at {srv.host}:{srv.port}.")
     return 0
 
 

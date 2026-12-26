@@ -1,4 +1,4 @@
-# Design Document: `privategpt-rag-example` (Project #6 of 8)
+# Design Document: `privategpt-rag-example` (Project #6 of 9)
 
 - **Date:** 2026-12-26
 - **Local Directory:** `<RAG-root>/privategpt-rag-example`
