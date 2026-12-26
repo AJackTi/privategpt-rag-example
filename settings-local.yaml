@@ -1,0 +1,49 @@
+# PrivateGPT v1.0.1 — Air-Gapped Local Ollama + Qdrant Profile
+# Pass via: PGPT_PROFILES=local private-gpt serve
+# Reference: https://github.com/zylon-ai/private-gpt/blob/v1.0.1/settings.yaml
+
+server:
+  env_name: local
+  port: 8080
+  cors:
+    enabled: false
+  auth:
+    enabled: false
+    # Enable Basic Auth for multi-user localhost setups via PGPT_AUTH_SECRET env var
+    secret: ${PGPT_AUTH_SECRET:}
+  network:
+    # Strict zero-egress air-gapped posture: disables HuggingFace Hub network fetches
+    offline_mode: true
+
+data:
+  local_data_folder: local_data/private_gpt
+
+retrieval:
+  top_k: 8
+
+chat:
+  allow_use_default_prompt: true
+  allow_use_context: true
+  allow_generate_citations: true
+  force_to_return_citations: true
+
+llm:
+  default_model: qwen2.5:3b
+  auto_discover_models: false
+
+embedding:
+  default_model: nomic-embed-text
+  auto_discover_models: false
+
+vectorstore:
+  database: qdrant
+  embed_dim: 768
+  multitenancy: logical
+  default_collection: clinical_vault
+
+openai:
+  # Point PrivateGPT v1.0.1 to local Ollama's OpenAI-compatible loopback endpoint
+  api_base: ${OLLAMA_API_BASE:http://127.0.0.1:11434/v1}
+  api_key: ollama
+  embedding_api_base: ${OLLAMA_API_BASE:http://127.0.0.1:11434/v1}
+  embedding_api_key: ollama
