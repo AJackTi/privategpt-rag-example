@@ -191,7 +191,7 @@ def test_errors_redact_credentials_and_validate_inputs(tmp_path):
         pdf = tmp_path / "scan.pdf"
         pdf.write_bytes(b"%PDF-1.4 sample")
         res = client.ingest_file("clinical_vault", pdf, base_dir=tmp_path)
-        assert res[0].artifact == "scan"
+        assert res[0].artifact == "scan.pdf"
         with pytest.raises(ValueError, match="collection"):
             client.ingest_file("   ", pdf, base_dir=tmp_path)
 

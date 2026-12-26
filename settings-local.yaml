@@ -9,10 +9,13 @@ server:
     enabled: false
   auth:
     enabled: false
-    # Enable Basic Auth for multi-user localhost setups via PGPT_AUTH_SECRET env var
+    # For multi-user localhost setups set `enabled: true` above AND export PGPT_AUTH_SECRET
+    # with the full header value ("Basic <base64 user:password>"). The variable alone does not
+    # turn auth on, and an empty secret with `enabled: true` accepts requests without a header.
     secret: ${PGPT_AUTH_SECRET:}
   network:
-    # Strict zero-egress air-gapped posture: disables HuggingFace Hub network fetches
+    # Loads HuggingFace tokenizers from local files only. It does not cover the tiktoken
+    # fallback, which needs a cached encoding: see README.md section 3.
     offline_mode: true
 
 data:
@@ -59,8 +62,9 @@ qdrant:
   path: local_data/qdrant
 
 openai:
-  # Point PrivateGPT v1.0.1 to local Ollama's OpenAI-compatible loopback endpoint
-  api_base: ${OLLAMA_API_BASE:http://127.0.0.1:11434/v1}
+  # Local Ollama's OpenAI-compatible endpoint. Hard-coded on purpose: an environment override
+  # could silently send prompts and embeddings to a remote host.
+  api_base: http://127.0.0.1:11434/v1
   api_key: ollama
-  embedding_api_base: ${OLLAMA_API_BASE:http://127.0.0.1:11434/v1}
+  embedding_api_base: http://127.0.0.1:11434/v1
   embedding_api_key: ollama

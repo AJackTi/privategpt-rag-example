@@ -5,16 +5,18 @@ from __future__ import annotations
 import base64
 import json
 import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
 
-from privategpt_rag.config import Settings
+from privategpt_rag.config import Settings, is_loopback_url
 from privategpt_rag.files import resolve_safe_file
 
 _AUTH_RE = re.compile(r"(Bearer|Basic)\s+\S+", re.IGNORECASE)
+_SSE_EOL_RE = re.compile(r"\r\n|\n|\r")
 _VALID_SEARCH_TYPES = frozenset({"semantic_search", "keywords_search", "hybrid_search"})
 
 
@@ -51,6 +53,22 @@ class MessageResult:
     message_id: str | None = None
 
 
+def _iter_sse_lines(chunks: Iterable[str]) -> Iterator[str]:
+    r"""Split SSE text on \n, \r\n or \r only.
+
+    `httpx.Response.iter_lines()` also splits on characters such as U+2028, which are legal inside JSON.
+    """
+    buffer = ""
+    for chunk in chunks:
+        buffer += chunk
+        # A trailing \r may be the first half of a \r\n, so keep it for the next chunk.
+        held = "\r" if buffer.endswith("\r") else ""
+        *lines, rest = _SSE_EOL_RE.split(buffer.removesuffix("\r"))
+        yield from lines
+        buffer = rest + held
+    yield from _SSE_EOL_RE.split(buffer)
+
+
 class PrivateGPTClient:
     """Synchronous typed client aligned with `zylon-ai/private-gpt@v1.0.1`."""
 
@@ -67,6 +85,8 @@ class PrivateGPTClient:
             else httpx.Client(
                 base_url=settings.base_url,
                 timeout=httpx.Timeout(settings.timeout_seconds),
+                # Loopback traffic must never be sent to a proxy from HTTP_PROXY / ALL_PROXY.
+                trust_env=not is_loopback_url(settings.base_url),
             )
         )
 
@@ -184,7 +204,9 @@ class PrivateGPTClient:
             raise ValueError("collection must not be empty.")
         allowed = base_dir if base_dir is not None else self.settings.vault_dir
         safe_path = resolve_safe_file(file_path, allowed, max_bytes=self.settings.max_upload_bytes)
-        art_id = (artifact if artifact is not None else safe_path.stem).strip()
+        # The vault-relative path keeps x/readme.md, y/readme.md and x/readme.txt distinct.
+        default_id = safe_path.relative_to(allowed.resolve()).as_posix()
+        art_id = (artifact if artifact is not None else default_id).strip()
         if not art_id:
             raise ValueError("artifact must not be empty.")
         if safe_path.suffix.lower() == ".pdf":
@@ -252,16 +274,15 @@ class PrivateGPTClient:
         if limit <= 0:
             raise ValueError("limit must be > 0.")
 
-        ctx_filter: dict[str, Any] = {}
-        if collection is not None:
-            cleaned_col = collection.strip()
-            if not cleaned_col:
-                raise ValueError("collection must not be empty when provided.")
-            ctx_filter["collection"] = cleaned_col
-        elif not artifacts:
-            ctx_filter["collection"] = self.settings.default_collection
+        cleaned_col = (collection if collection is not None else self.settings.default_collection).strip()
+        if not cleaned_col:
+            raise ValueError("collection must not be empty.")
+        ctx_filter: dict[str, Any] = {"collection": cleaned_col}
         if artifacts:
-            ctx_filter["artifacts"] = [a.strip() for a in artifacts if a.strip()]
+            cleaned_artifacts = [a.strip() for a in artifacts if a.strip()]
+            if not cleaned_artifacts:
+                raise ValueError("artifacts must contain at least one non-empty ID.")
+            ctx_filter["artifacts"] = cleaned_artifacts
 
         body: dict[str, Any] = {
             "type": search_type,
@@ -387,9 +408,10 @@ class PrivateGPTClient:
         message_id: str | None = None
         current_event: str | None = None
         data_lines: list[str] = []
+        saw_stop = False
 
         def _dispatch(status_code: int) -> None:
-            nonlocal message_id, current_event
+            nonlocal message_id, current_event, saw_stop
             if not data_lines:
                 current_event = None
                 return
@@ -412,6 +434,8 @@ class PrivateGPTClient:
                 raise PrivateGPTAPIError(
                     status_code, endpoint, self._redact(str(evt.get("error") or evt.get("message") or "SSE error"))
                 )
+            if ev_type == "message_stop":
+                saw_stop = True
             if ev_type == "message_start":
                 msg_obj = evt.get("message")
                 if isinstance(msg_obj, dict) and msg_obj.get("id") is not None:
@@ -451,7 +475,7 @@ class PrivateGPTClient:
                         endpoint,
                         f"Expected text/event-stream SSE response, got {ctype or 'unknown'}.",
                     )
-                for raw_line in resp.iter_lines():
+                for raw_line in _iter_sse_lines(resp.iter_text()):
                     if raw_line == "":
                         _dispatch(resp.status_code)
                         continue
@@ -469,6 +493,12 @@ class PrivateGPTClient:
                             val = val[1:]
                         data_lines.append(val)
                 _dispatch(resp.status_code)
+                if not saw_stop:
+                    raise PrivateGPTAPIError(
+                        resp.status_code,
+                        endpoint,
+                        "Incomplete SSE stream: ended before message_stop event.",
+                    )
         except httpx.HTTPError as exc:
             raise PrivateGPTAPIError(0, endpoint, self._redact(str(exc))) from None
 

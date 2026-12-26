@@ -10,6 +10,9 @@ def test_settings_local_yaml_is_offline_local_qdrant_and_secret_free():
     assert data["vectorstore"]["database"] == "qdrant"
     assert data["vectorstore"]["multitenancy"] == "logical"
     assert data["qdrant"]["url"] is None
+    # Literal loopback URLs: an environment override could send data to a remote host
+    assert data["openai"]["api_base"] == "http://127.0.0.1:11434/v1"
+    assert data["openai"]["embedding_api_base"] == "http://127.0.0.1:11434/v1"
     assert data["qdrant"]["path"] == "local_data/qdrant"
     assert data["chat"]["allow_generate_citations"] is True
     # When auto_discover_models is false, models must register both default LLM and embedding models

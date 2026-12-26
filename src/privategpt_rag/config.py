@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 from dataclasses import dataclass, field
@@ -17,9 +18,25 @@ class ConfigError(ValueError):
     """Raised when PrivateGPT client configuration is invalid."""
 
 
+def is_loopback_url(url: str) -> bool:
+    """True when the URL host is `localhost` or a loopback IP address."""
+    host = urlparse(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _validate_base_url(raw: str) -> str:
     cleaned = raw.strip().rstrip("/")
-    parsed = urlparse(cleaned)
+    # Never echo the raw value: a malformed URL may contain a password.
+    try:
+        parsed = urlparse(cleaned)
+        parsed.port  # raises ValueError when the port is not a valid number
+    except ValueError:
+        raise ConfigError("Invalid PGPT_BASE_URL: malformed host or port.") from None
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
@@ -27,7 +44,7 @@ def _validate_base_url(raw: str) -> str:
         or parsed.password is not None
     ):
         raise ConfigError(
-            f"Invalid PGPT_BASE_URL={raw!r}. Must be an http:// or https:// URL with host and no embedded credentials."
+            "Invalid PGPT_BASE_URL. Must be an http:// or https:// URL with host and no embedded credentials."
         )
     return cleaned
 
@@ -43,9 +60,15 @@ class Settings:
     timeout_seconds: float = 60.0
     max_upload_bytes: int = 10 * 1024 * 1024
     model: str = "qwen2.5:3b"
+    offline_mode: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_url", _validate_base_url(self.base_url))
+        if self.offline_mode and not is_loopback_url(self.base_url):
+            raise ConfigError(
+                "PGPT_BASE_URL must be a loopback address while PGPT_OFFLINE_MODE=true. "
+                "Set PGPT_OFFLINE_MODE=false to allow a remote PrivateGPT server."
+            )
         if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
             raise ConfigError(
                 f"Invalid PGPT_TIMEOUT_SECONDS={self.timeout_seconds!r}. Must be finite and > 0."
@@ -73,6 +96,17 @@ def _parse_float(env_map: dict[str, str], name: str, default: float) -> float:
     return val
 
 
+def _parse_bool(env_map: dict[str, str], name: str, default: bool) -> bool:
+    raw = _get_env(env_map, name).lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"Invalid {name}={raw!r}. Must be true or false.")
+
+
 def load_settings(env_file: Path | None = None) -> Settings:
     """Load settings from optional `.env` and process env without mutating `os.environ`."""
     if env_file is not None:
@@ -97,4 +131,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         timeout_seconds=_parse_float(merged, "PGPT_TIMEOUT_SECONDS", 60.0),
         max_upload_bytes=int(max_upload_mb * 1024 * 1024),
         model=_get_env(merged, "PGPT_MODEL", "qwen2.5:3b") or "qwen2.5:3b",
+        offline_mode=_parse_bool(merged, "PGPT_OFFLINE_MODE", True),
     )
